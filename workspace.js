@@ -21,9 +21,9 @@
     let pendingWrite=Promise.resolve(),editRevision=0;
     let listDetail=false,listId='school',lists={school:{name:'School',icon:'🎓',color:'#60a5fa'}},listUnsub=null,listReady=false,listSwitching=false,checklistReady=false;
     let countListeners=new Map(),listCounts={};
-    const taskCounts=items=>{const tasks=items.filter(b=>['todo','todoList','todoNote'].includes(b.type)&&String(b.text||'').trim()&&!b.checked);return {left:tasks.length,urgent:tasks.filter(b=>b.blockBackground&&b.blockBackground!=='default'&&Object.hasOwn(backgroundPalette,b.blockBackground)).length};};
-    function watchListCounts(uid){for(const [id,off] of countListeners)if(!lists[id]||lists[id].deleted){off();countListeners.delete(id);delete listCounts[id];}for(const id of Object.keys(lists).filter(id=>!lists[id].deleted)){if(countListeners.has(id))continue;const off=onSnapshot(doc(db,'users',uid,'settings',listDocument(id)),snap=>{if(user?.uid!==uid)return;const data=snap.data()?.blocks;listCounts[id]=taskCounts(migrateChecklistBlocks(Array.isArray(data)?data.filter(b=>b&&typeof b.text==='string').slice(0,500):[]));if(!listDetail)renderListBar();},err=>{console.error('Checklist summary sync',err);});countListeners.set(id,off);}}
-    function summaryHtml(id){const c=id===listId&&checklistReady?taskCounts(blocks):listCounts[id];if(!c)return '<small>Loading tasks…</small>';return '<small>'+c.left+' '+(c.left===1?'task':'tasks')+' left'+(c.urgent?' <span class="ms-library-dot">·</span> <span class="ms-urgent-count">'+c.urgent+' urgent</span>':'')+'</small>';}
+    const taskCounts=(items,today=localDay())=>{const tasks=items.filter(b=>['todo','todoList','todoNote'].includes(b.type)&&String(b.text||'').trim()&&!b.checked);return {left:tasks.filter(b=>b.dueDate===today).length,urgent:tasks.filter(b=>b.blockBackground&&b.blockBackground!=='default'&&Object.hasOwn(backgroundPalette,b.blockBackground)).length};};
+    function watchListCounts(uid){for(const [id,off] of countListeners)if(!lists[id]||lists[id].deleted){off();countListeners.delete(id);delete listCounts[id];}for(const id of Object.keys(lists).filter(id=>!lists[id].deleted)){if(countListeners.has(id))continue;const off=onSnapshot(doc(db,'users',uid,'settings',listDocument(id)),snap=>{if(user?.uid!==uid)return;const data=snap.data()?.blocks;listCounts[id]=migrateChecklistBlocks(Array.isArray(data)?data.filter(b=>b&&typeof b.text==='string').slice(0,500):[]);if(!listDetail)renderListBar();},err=>{console.error('Checklist summary sync',err);});countListeners.set(id,off);}}
+    function summaryHtml(id){const items=id===listId&&checklistReady?blocks:listCounts[id];if(!items)return '<small>Loading tasks…</small>';const c=taskCounts(items);const parts=[];if(c.left)parts.push(c.left+' '+(c.left===1?'task':'tasks')+' due today');if(c.urgent)parts.push('<span class="ms-urgent-count">'+c.urgent+' urgent</span>');return parts.length?'<small>'+parts.join(' <span class="ms-library-dot">·</span> ')+'</small>':'';}
     const listDocument=id=>id==='school'?'checklist':'checklist-'+id;
     const listBar=document.createElement('section');
     listBar.className='checklist-list-bar';
@@ -1244,6 +1244,7 @@
       if(today===lastRelativeLabelDay)return;
       lastRelativeLabelDay=today;
       if(!user||tab!=='checklist')return;
+      if(!listDetail)renderListBar();
       for(const b of blocks){
         if(!b.dueDate)continue;
         const editor=root.querySelector('.checklist-editor[data-block-id="'+b.id+'"]');
