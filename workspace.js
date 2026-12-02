@@ -23,7 +23,7 @@
     let countListeners=new Map(),listCounts={};
     const taskCounts=(items,today=localDay())=>{const tasks=items.filter(b=>['todo','todoList','todoNote'].includes(b.type)&&String(b.text||'').trim()&&!b.checked);return {left:tasks.filter(b=>b.dueDate===today).length,urgent:tasks.filter(b=>b.blockBackground&&b.blockBackground!=='default'&&Object.hasOwn(backgroundPalette,b.blockBackground)).length};};
     function watchListCounts(uid){for(const [id,off] of countListeners)if(!lists[id]||lists[id].deleted){off();countListeners.delete(id);delete listCounts[id];}for(const id of Object.keys(lists).filter(id=>!lists[id].deleted)){if(countListeners.has(id))continue;const off=onSnapshot(doc(db,'users',uid,'settings',listDocument(id)),snap=>{if(user?.uid!==uid)return;const data=snap.data()?.blocks;listCounts[id]=migrateChecklistBlocks(Array.isArray(data)?data.filter(b=>b&&typeof b.text==='string').slice(0,500):[]);if(!listDetail)renderListBar();},err=>{console.error('Checklist summary sync',err);});countListeners.set(id,off);}}
-    function summaryHtml(id){const items=id===listId&&checklistReady?blocks:listCounts[id];if(!items)return '<small>Loading tasks…</small>';const c=taskCounts(items);const parts=[];if(c.left)parts.push(c.left+' '+(c.left===1?'task':'tasks')+' due today');if(c.urgent)parts.push('<span class="ms-urgent-count">'+c.urgent+' urgent</span>');return parts.length?'<small>'+parts.join(' <span class="ms-library-dot">·</span> ')+'</small>':'';}
+    function summaryHtml(id){const items=id===listId&&checklistReady?blocks:listCounts[id];if(!items)return '<small>Loading tasks…</small>';if(groceryMode(lists[id])){const n=groceryTasks(items).filter(b=>!b.checked).length;return '<small>'+n+' '+(n===1?'item':'items')+' left</small>';}const c=taskCounts(items);const parts=[];if(c.left)parts.push(c.left+' '+(c.left===1?'task':'tasks')+' due today');if(c.urgent)parts.push('<span class="ms-urgent-count">'+c.urgent+' urgent</span>');return parts.length?'<small>'+parts.join(' <span class="ms-library-dot">·</span> ')+'</small>':'';}
     const listDocument=id=>id==='school'?'checklist':'checklist-'+id;
     const listBar=document.createElement('section');
     listBar.className='checklist-list-bar';
@@ -32,12 +32,81 @@
     const icons=window.MyStreaksIcons;
     const iconFor=(v,id)=>icons.valid(v?.icon)?v.icon:id==='school'||/school|college/i.test(v?.name||'')?'school':/life|personal/i.test(v?.name||'')?'life':/project/i.test(v?.name||'')?'projects':'list';
     const listSvg=icons.svg;
+
+    const grocerySections=[
+      ['household','Household & health',/\b(collagen|calcium|vitamins?|supplements?|toilet paper|paper towels?|detergent|soap|shampoo|toothpaste|trash bags?|cleaner|batteries|foil)\b/i],
+      ['pantry','Dry goods & snacks',/\b(graham crackers?|crackers?|pop[ -]?tarts?|olives?|rice|pasta|oats?|cereal|flour|sugar|salt|oil|nuts?|chips|cookies?|sauce|beans?|canned|granola|peanut butter|honey|coffee|tea)\b/i],
+      ['drinks','Drinks',/\b(juice|water|soda|sparkling|lemonade|sports drink)\b/i],
+      ['bakery','Bakery',/\b(bread|bagels?|muffins?|croissants?|rolls?|buns?|tortillas?|cake)\b/i],
+      ['produce','Produce',/\b(apples?|bananas?|potato(?:es)?|salad|peppers?|carrots?|tomato(?:es)?|cucumbers?|berries|strawberries|blueberries|grapes|oranges?|avocados?|lettuce|spinach|onions?|broccoli|mushrooms?|lemons?|fruit|vegetables?)\b/i],
+      ['meat','Meat & seafood',/\b(chicken|beef|pork|steak|salmon|fish|shrimp|turkey|bacon|sausage|ground meat)\b/i],
+      ['dairy','Dairy & refrigerated',/\b(milk|yogurts?|yoghurt|cheese|eggs?|butter|cream|kefir|cottage cheese|hummus)\b/i],
+      ['frozen','Frozen foods',/\b(frozen|ice cream|pizza|orange chicken|chicken wings|ice pops?|waffles?|dumplings?)\b/i],
+      ['other','Other',null]
+    ];
+    const groceryMode=m=>m?.mode==='grocery'||(m?.mode!=='standard'&&/^(grocery|groceries|costco)( list)?$/i.test(m?.name||''));
+    function groceryCategory(b){
+      if(grocerySections.some(x=>x[0]===b.groceryCategory))return b.groceryCategory;
+      const t=b.text||'';
+      if(grocerySections[7][2].test(t))return 'frozen';
+      if(/\b(peanut butter|almond butter)\b/i.test(t))return 'pantry';
+      if(/\b(apple|orange|mango|raspberry|grape) juice\b/i.test(t))return 'drinks';
+      return grocerySections.find(x=>x[2]?.test(t))?.[0]||'other';
+    }
+    const groceryPanel=document.createElement('section');groceryPanel.className='ms-grocery';groceryPanel.hidden=true;
+    groceryPanel.innerHTML='<form class="ms-grocery-add"><input name="item" aria-label="Grocery item" placeholder="Add an item…" maxlength="200" autocomplete="off" required><button type="submit" aria-label="Add item">+ Add</button></form><div class="ms-grocery-groups"></div>';
+    root.before(groceryPanel);
+    const groceryGroups=groceryPanel.querySelector('.ms-grocery-groups');
+    const groceryEdit=document.createElement('dialog');groceryEdit.className='ms-list-dialog';document.body.append(groceryEdit);
+    const groceryTasks=items=>items.filter(b=>['todo','todoList','todoNote'].includes(b.type)&&b.text.trim());
+    function renderGrocery(){
+      const visible=listDetail&&groceryMode(lists[listId]);groceryPanel.hidden=!visible;root.hidden=visible;
+      $('checklistAddBottom').hidden=visible;
+      if(!visible)return;
+      const enabled=checklistReady&&!listSwitching;
+      groceryPanel.querySelectorAll('form input,form button').forEach(x=>x.disabled=!enabled);
+      const tasks=groceryTasks(blocks);
+      groceryGroups.innerHTML=!enabled?'<p class="ms-grocery-empty">Loading items…</p>':grocerySections.map(([id,label])=>{
+        const items=tasks.filter(b=>groceryCategory(b)===id);if(!items.length)return '';
+        return '<section class="ms-grocery-section"><h3>'+label+' <small>'+items.filter(b=>!b.checked).length+'</small></h3>'+items.map(b=>'<div class="ms-grocery-row '+(b.checked?'is-done':'')+'"><label><input type="checkbox" data-grocery-check="'+safe(b.id)+'" '+(b.checked?'checked':'')+'><span>'+safe(b.text)+'</span></label><button type="button" data-grocery-edit="'+safe(b.id)+'" aria-label="Edit '+safe(b.text)+'">⋯</button></div>').join('')+'</section>';
+      }).join('')||'<p class="ms-grocery-empty">Add your first item. It will be sorted automatically.</p>';
+      if(enabled&&tasks.some(b=>b.checked))groceryGroups.insertAdjacentHTML('beforeend','<button type="button" class="ms-grocery-reset" data-grocery-reset>Uncheck all items</button>');
+    }
+    groceryPanel.addEventListener('submit',e=>{
+      e.preventDefault();if(!user||!checklistReady||listSwitching||!groceryMode(lists[listId]))return;
+      const input=e.target.elements.item,t=input.value.trim();if(!t||blocks.length>=500)return;
+      blocks.push(normalizeBlock({id:uniqueId(),type:'todo',text:t,checked:false},blocks.length));input.value='';scheduleSave(true);renderGrocery();input.focus();
+    });
+    groceryPanel.addEventListener('change',e=>{
+      const id=e.target.dataset.groceryCheck;if(!id||!checklistReady||listSwitching)return;const b=blocks.find(x=>x.id===id);if(!b)return;b.checked=e.target.checked;scheduleSave(true);renderGrocery();
+    });
+    groceryPanel.addEventListener('click',e=>{
+      if(!checklistReady||listSwitching)return;
+      if(e.target.closest('[data-grocery-reset]')){for(const b of groceryTasks(blocks))b.checked=false;scheduleSave(true);renderGrocery();return;}
+      const btn=e.target.closest('[data-grocery-edit]'),b=blocks.find(x=>x.id===btn?.dataset.groceryEdit);if(!b)return;
+      groceryEdit.dataset.id=b.id;groceryEdit.dataset.list=listId;
+      groceryEdit.innerHTML='<form class="ms-feature-card ms-goal-form"><h3 tabindex="-1" autofocus class="ms-editor-title">Edit item</h3><label>Item<input name="item" maxlength="200" required value="'+safe(b.text)+'"></label><label>Section<select name="category"><option value="">Automatic ('+grocerySections.find(x=>x[0]===groceryCategory({...b,groceryCategory:''}))[1]+')</option>'+grocerySections.map(([id,label])=>'<option value="'+id+'" '+(b.groceryCategory===id?'selected':'')+'>'+label+'</option>').join('')+'</select></label><div class="ms-goal-actions ms-editor-actions"><button type="button" class="ms-delete-action" data-grocery-remove>Delete</button><button type="button" data-grocery-cancel>Cancel</button><button type="submit" class="ms-primary">Save</button></div></form>';
+      groceryEdit.showModal();groceryEdit.querySelector('h3').focus({preventScroll:true});
+    });
+    groceryEdit.addEventListener('click',e=>{
+      if(e.target.closest('[data-grocery-cancel]'))groceryEdit.close();
+      if(!e.target.closest('[data-grocery-remove]')||groceryEdit.dataset.list!==listId||!checklistReady||listSwitching)return;
+      const b=blocks.find(x=>x.id===groceryEdit.dataset.id);if(!b)return;
+      if(blocks.some(x=>x.parentId===b.id)){alert('Switch to standard checklist mode to remove an item with nested tasks.');return;}
+      blocks=blocks.filter(x=>x.id!==b.id);scheduleSave(true);groceryEdit.close();renderGrocery();
+    });
+    groceryEdit.addEventListener('submit',e=>{
+      e.preventDefault();if(groceryEdit.dataset.list!==listId||!checklistReady||listSwitching)return;
+      const b=blocks.find(x=>x.id===groceryEdit.dataset.id),t=e.target.elements.item.value.trim();if(!b||!t)return;
+      if(b.text!==t){b.text=t;b.marks=[];}b.groceryCategory=e.target.elements.category.value;scheduleSave(true);groceryEdit.close();renderGrocery();
+    });
+
     function renderListBar(){
       const count=blocks.filter(b=>['todo','todoList','todoNote'].includes(b.type)&&b.text.trim()).length,done=blocks.filter(b=>['todo','todoList','todoNote'].includes(b.type)&&b.text.trim()&&b.checked).length;
       const documentCard=$('checklistOriginal').querySelector('.checklist-document');documentCard.hidden=!listDetail;
       listBar.innerHTML=listDetail?'<button type="button" class="ms-library-back" data-list-action="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 6-6 6 6 6"/></svg> All lists</button><div class="checklist-list-actions ms-checklist-detail-heading"><h2>'+safe(lists[listId]?.name||'School')+'</h2><button type="button" data-list-action="rename" aria-label="Edit list" title="Edit list" '+(!listReady||listSwitching?'disabled':'')+'>⋯</button></div>':'<div class="ms-library"><div class="ms-library-heading"><h2>Checklists</h2><button class="ms-library-new" type="button" data-list-action="new" '+(!listReady||listSwitching?'disabled':'')+'>＋ New list</button></div><div class="ms-library-items">'+Object.entries(lists).filter(([,v])=>!v.deleted).map(([id,v])=>'<button class="ms-library-row" type="button" data-list-id="'+safe(id)+'" '+(!checklistReady||listSwitching?'disabled':'')+' style="--list-color:'+safe(v.color)+'"><span class="ms-library-icon">'+listSvg(iconFor(v,id))+'</span><span class="ms-library-copy"><strong>'+safe(v.name)+'</strong>'+summaryHtml(id)+'</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>').join('')+'</div></div>';
 
-      root.inert=!listDetail||!checklistReady||listSwitching;
+      renderGrocery();root.inert=!listDetail||!checklistReady||listSwitching||groceryMode(lists[listId]);
       for(const id of ['checklistAdd','checklistAddBottom','checklistEmpty'])$(id).disabled=!checklistReady||listSwitching;
     }
     const listColors=['#60a5fa','#34d399','#a78bfa','#f59e0b','#f472b6','#64748b'];
@@ -46,7 +115,7 @@
     function openListDialog(editing){
       editingList=editing?listId:null;
       const previous=editing?lists[listId]:null;
-      listDialog.innerHTML='<form class="ms-feature-card ms-goal-form"><h3 tabindex="-1" autofocus class="ms-editor-title">'+(editing?'Edit list':'Create a checklist')+'</h3><label>Name<input name="name" autocomplete="off" required maxlength="40" value="'+safe(previous?.name||'')+'" placeholder="Life, Projects, School…"></label>'+icons.markup(iconFor(previous,editingList),previous?.color||listColors[Object.keys(lists).length%listColors.length])+'<div class="ms-goal-actions ms-editor-actions">'+(editing?'<button type="button" class="ms-delete-action" data-list-delete>Delete</button>':'')+'<button type="button" data-list-cancel>Cancel</button><button type="submit" class="ms-primary">Save list</button></div><p data-list-error role="status"></p></form>';
+      listDialog.innerHTML='<form class="ms-feature-card ms-goal-form"><h3 tabindex="-1" autofocus class="ms-editor-title">'+(editing?'Edit list':'Create a checklist')+'</h3><label>Name<input name="name" autocomplete="off" required maxlength="40" value="'+safe(previous?.name||'')+'" placeholder="Life, Projects, School…"></label><label>List type<select name="mode"><option value="standard" '+(!groceryMode(previous)?'selected':'')+'>Standard checklist</option><option value="grocery" '+(groceryMode(previous)?'selected':'')+'>Grocery · auto-sort by section</option></select></label>'+icons.markup(iconFor(previous,editingList),previous?.color||listColors[Object.keys(lists).length%listColors.length])+'<div class="ms-goal-actions ms-editor-actions">'+(editing?'<button type="button" class="ms-delete-action" data-list-delete>Delete</button>':'')+'<button type="button" data-list-cancel>Cancel</button><button type="submit" class="ms-primary">Save list</button></div><p data-list-error role="status"></p></form>';
       icons.mount(listDialog.querySelector('form'));listDialog.showModal();listDialog.querySelector('.ms-editor-title').focus({preventScroll:true});
     }
     let deletingList=false;
@@ -70,7 +139,7 @@
       e.preventDefault();if(!user||!listReady||listSwitching||deletingList)return;
       const form=e.target,id=editingList||uniqueId(),uid=user.uid,name=form.elements.name.value.trim().slice(0,40);
       if(!name)return;
-      const item={name,deleted:false,icon:icons.valid(form.elements.icon.value)?form.elements.icon.value:'list',color:icons.color(form.elements.color.value)};
+      const item={name,mode:form.elements.mode.value,deleted:false,icon:icons.valid(form.elements.icon.value)?form.elements.icon.value:'list',color:icons.color(form.elements.color.value)};
       const submit=form.querySelector('button[type="submit"]');submit.disabled=true;
       try{await setDoc(doc(db,'users',uid,'settings','checklistLists'),{lists:{[id]:item}},{merge:true});if(user?.uid!==uid)return;lists[id]=item;watchListCounts(uid);listDialog.close();renderListBar();if(!editingList)await switchList(id);}
       catch(error){console.error('List metadata save failed',error);form.querySelector('[data-list-error]').textContent='Could not save list. Try again.';submit.disabled=false;}
@@ -100,7 +169,7 @@
       if(dirty)await saveChecklist();else await pendingWrite;
       if(user?.uid!==uid)return;
       if(dirty){listSwitching=false;renderListBar();return;}
-      listId=id;listDetail=true;listSwitching=false;editRevision++;saveSerial++;listenChecklist(id);
+      groceryPanel.querySelector('input').value='';listId=id;listDetail=true;listSwitching=false;editRevision++;saveSerial++;listenChecklist(id);
     }
     listBar.addEventListener('click',async e=>{
       const button=e.target.closest('button');if(!button||!user||listSwitching)return;
@@ -214,7 +283,7 @@
       if(personalAwardsUnsub)personalAwardsUnsub();personalAwardsUnsub=null;personalAwards={};
       for(const off of countListeners.values())off();countListeners.clear();listCounts={};if(listDialog.open)listDialog.close();if(unsub){unsub();unsub=null;}if(listUnsub){listUnsub();listUnsub=null;}listenerEpoch++;
       clearTimeout(saveTimer);editRevision++;
-      user=next;listDetail=false;habitHistoryReady=false;selectedHeatDay=null;focusInstance?.setUser(next);achievementInstance?.setUser(next);blocks=[];dirty=false;saveSerial++;clearDocumentSelection();resetHistory();insightSection='overview';
+      if(groceryEdit.open)groceryEdit.close();groceryPanel.querySelector('input').value='';user=next;listDetail=false;habitHistoryReady=false;selectedHeatDay=null;focusInstance?.setUser(next);achievementInstance?.setUser(next);blocks=[];dirty=false;saveSerial++;clearDocumentSelection();resetHistory();insightSection='overview';
       progressInstance?.setUser(next);
       listId='school';lists={school:{name:'School',icon:'🎓',color:'#60a5fa'}};listReady=false;checklistReady=false;listSwitching=false;
       tab=['insights','checklist','goals'].includes(new URLSearchParams(location.search).get('view'))?new URLSearchParams(location.search).get('view'):'home';
@@ -226,7 +295,7 @@
         if(user?.uid!==uid)return;
         const incoming=snapshot.data()?.lists||{};
         const clean={school:{name:'School',icon:'🎓',color:'#60a5fa'}};
-        for(const [id,v] of Object.entries(incoming))if(/^[a-z0-9_-]{1,50}$/i.test(id)&&v&&typeof v.name==='string')clean[id]={name:v.name.slice(0,40),icon:String(v.icon||'•').slice(0,12),color:/^#[0-9a-f]{6}$/i.test(v.color)?v.color:'#60a5fa',deleted:v.deleted===true};
+        for(const [id,v] of Object.entries(incoming))if(/^[a-z0-9_-]{1,50}$/i.test(id)&&v&&typeof v.name==='string')clean[id]={name:v.name.slice(0,40),icon:String(v.icon||'•').slice(0,12),color:/^#[0-9a-f]{6}$/i.test(v.color)?v.color:'#60a5fa',deleted:v.deleted===true,mode:v.mode==='grocery'||v.mode==='standard'?v.mode:null};
         lists=clean;listReady=true;if(lists[listId]?.deleted){listDetail=false;if(listDialog.open&&!deletingList&&editingList===listId)listDialog.close();}watchListCounts(uid);renderListBar();
       },error=>{console.error('List metadata sync failed',error);});
       listenChecklist('school');
@@ -234,7 +303,7 @@
     }
     function normalizedType(t){return types.some(x=>x.id===t)?t:'text';}
     function normalizeBlock(b,i){
-      return {parentId:typeof b.parentId==='string'?b.parentId:'',id:String(b.id||uniqueId()),type:normalizedType(b.type),text:String(b.text||'').slice(0,5000),checked:!!b.checked,collapsed:!!b.collapsed,detailsOpen:typeof b.detailsOpen==='boolean'?b.detailsOpen:(b.type==='todoNote'||b.type==='todoList')&&!b.collapsed,note:String(b.note||'').slice(0,10000),detailsMode:b.type==='todoList'?'tasks':'notes',subtasks:Array.isArray(b.subtasks)?b.subtasks.slice(0,40).filter(t=>t&&typeof t.text==='string').map(t=>({id:String(t.id||uniqueId()),text:String(t.text).slice(0,500),checked:!!t.checked,type:t.type==='bullet'?'bullet':'todo'})):[],dueDate:/^\d{4}-\d{2}-\d{2}$/.test(b.dueDate||'')?b.dueDate:'',endDate:/^\d{4}-\d{2}-\d{2}$/.test(b.endDate||'')?b.endDate:'',dateFormat:b.dateFormat==='absolute'?'absolute':'relative',includeTime:!!b.includeTime,dueTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(b.dueTime||'')?b.dueTime:'09:00',blockBackground:typeof b.blockBackground==='string'&&Object.hasOwn(backgroundPalette,b.blockBackground)?b.blockBackground:'default',blockColor:typeof b.blockColor==='string'&&Object.hasOwn(markPalette,b.blockColor)?b.blockColor:'default',marks:Array.isArray(b.marks)?b.marks.slice(0,100).filter(m=>m&&Number.isInteger(m.start)&&Number.isInteger(m.end)&&m.start>=0&&m.end>m.start&&m.end<=String(b.text||'').length&&['bold','italic','underline','strike','color','background'].includes(m.kind)&&(!m.value||/^[a-z0-9-]{1,24}$/i.test(m.value))).map(m=>({start:m.start,end:m.end,kind:m.kind,value:m.value||''})):[],order:Number.isFinite(b.order)?b.order:i,createdAt:Number(b.createdAt)||Date.now()};
+      return {groceryCategory:typeof b.groceryCategory==='string'?b.groceryCategory:'',parentId:typeof b.parentId==='string'?b.parentId:'',id:String(b.id||uniqueId()),type:normalizedType(b.type),text:String(b.text||'').slice(0,5000),checked:!!b.checked,collapsed:!!b.collapsed,detailsOpen:typeof b.detailsOpen==='boolean'?b.detailsOpen:(b.type==='todoNote'||b.type==='todoList')&&!b.collapsed,note:String(b.note||'').slice(0,10000),detailsMode:b.type==='todoList'?'tasks':'notes',subtasks:Array.isArray(b.subtasks)?b.subtasks.slice(0,40).filter(t=>t&&typeof t.text==='string').map(t=>({id:String(t.id||uniqueId()),text:String(t.text).slice(0,500),checked:!!t.checked,type:t.type==='bullet'?'bullet':'todo'})):[],dueDate:/^\d{4}-\d{2}-\d{2}$/.test(b.dueDate||'')?b.dueDate:'',endDate:/^\d{4}-\d{2}-\d{2}$/.test(b.endDate||'')?b.endDate:'',dateFormat:b.dateFormat==='absolute'?'absolute':'relative',includeTime:!!b.includeTime,dueTime:/^([01]\d|2[0-3]):[0-5]\d$/.test(b.dueTime||'')?b.dueTime:'09:00',blockBackground:typeof b.blockBackground==='string'&&Object.hasOwn(backgroundPalette,b.blockBackground)?b.blockBackground:'default',blockColor:typeof b.blockColor==='string'&&Object.hasOwn(markPalette,b.blockColor)?b.blockColor:'default',marks:Array.isArray(b.marks)?b.marks.slice(0,100).filter(m=>m&&Number.isInteger(m.start)&&Number.isInteger(m.end)&&m.start>=0&&m.end>m.start&&m.end<=String(b.text||'').length&&['bold','italic','underline','strike','color','background'].includes(m.kind)&&(!m.value||/^[a-z0-9-]{1,24}$/i.test(m.value))).map(m=>({start:m.start,end:m.end,kind:m.kind,value:m.value||''})):[],order:Number.isFinite(b.order)?b.order:i,createdAt:Number(b.createdAt)||Date.now()};
     }
     // Convert the old two-style subtask/note format to ordinary nested
     // blocks. The migration is deterministic for a stored snapshot and
@@ -1264,6 +1333,7 @@
     window.addEventListener('focus',refreshRelativeDateLabels);
     function renderChecklist(force=false){
       if(!root)return;
+      if(groceryMode(lists[listId])){if(sortable){sortable.destroy();sortable=null;}renderGrocery();if(checklistReady)renderListBar();return;}
       // A blank document opens with a real editable paragraph, not a button.
       // The initial empty paragraph is local until the user types.
       if(!blocks.length)blocks=[normalizeBlock({id:uniqueId(),type:'text',text:''},0)];
@@ -2016,7 +2086,7 @@
       drawDocumentSelection();
     }
     document.addEventListener('keydown',event=>{
-      if(!user||tab!=='checklist'||!root.isConnected||!checklistReady||listSwitching||listDialog.open)return;
+      if(!user||tab!=='checklist'||!root.isConnected||!checklistReady||listSwitching||listDialog.open||groceryMode(lists[listId]))return;
       const inside=root.contains(document.activeElement)||root.contains(event.target);
       // Block menu deletion leaves focus on the menu: Undo must still work
       // when the checklist itself does not currently own keyboard focus.
@@ -2511,7 +2581,7 @@ studylaurel:'<svg class="study-art" viewBox="0 0 80 80" aria-hidden="true"><g cl
       $('insightYearGrid').querySelectorAll('button[data-heat-date]').forEach(b=>{b.classList.remove('is-selected');b.setAttribute('aria-pressed','false');});
     });
         function onHabitsChange(){habitHistoryReady=true;achievementInstance?.onHabitsChange();if(tab==='insights')renderInsights();if(tab==='goals')progressInstance?.refresh();}
-    function dispose(){if(personalAwardsUnsub)personalAwardsUnsub();for(const off of countListeners.values())off();countListeners.clear();listDialog.remove();progressInstance?.dispose();focusInstance?.dispose();achievementInstance?.dispose();if(listUnsub)listUnsub();if(unsub)unsub();clearTimeout(saveTimer);if(sortable)sortable.destroy();clearTimeout(transitionTimeout);if(transitionFrame)cancelAnimationFrame(transitionFrame);}
+    function dispose(){groceryEdit.remove();groceryPanel.remove();if(personalAwardsUnsub)personalAwardsUnsub();for(const off of countListeners.values())off();countListeners.clear();listDialog.remove();progressInstance?.dispose();focusInstance?.dispose();achievementInstance?.dispose();if(listUnsub)listUnsub();if(unsub)unsub();clearTimeout(saveTimer);if(sortable)sortable.destroy();clearTimeout(transitionTimeout);if(transitionFrame)cancelAnimationFrame(transitionFrame);}
     try{achievementInstance=window.MyStreaksAchievements?.start({db,doc,onSnapshot,setDoc,getHabits,evaluateHabit,longestFor,visuals:badgeArt,getStudyHours:()=>focusInstance?.getStudyHours?.()??null,weeklyProtectedFor:h=>h.cadence==='weekly'?protectedWeeklyHistory(h).protectedWeeks.length:0})||null;}catch(error){console.error('Achievement celebrations initialization failed',error);}
     // Focus Plans uses its own Firestore document, separate from checklist notes.
     try{focusInstance=window.MyStreaksFocus?.start({db,doc,onSnapshot,setDoc,onStudyChange:({timerRunning=false}={})=>{if(habitHistoryReady&&!timerRunning)achievementInstance?.onHabitsChange();if(tab==='insights')renderInsights();if(tab==='goals')progressInstance?.refresh();}})||null;}catch(error){console.error('Focus Plans initialization failed',error);}
