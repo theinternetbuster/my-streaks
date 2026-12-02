@@ -474,3 +474,22 @@ html[data-theme="light"] .ms-goal-switch::before{background:#ede6fb}
  html:not(.ipad-ios-layout) #checklistPanel #focusPlansRoot{width:100%;max-width:none;margin-left:0;margin-right:auto}
  html:not(.ipad-ios-layout) #checklistPanel .ms-library{width:100%;max-width:none;margin-left:0;margin-right:auto}
 }
+
+/* Grocery mode: a compact shopping list, independent of the document editor. */
+.ms-grocery[hidden],#checklistBlocks[hidden],#checklistAddBottom[hidden]{display:none!important}
+.ms-grocery{display:grid;gap:20px;padding:4px 0 24px}
+.ms-grocery-add{display:flex;align-items:center;gap:8px}
+.ms-grocery-add input{flex:1;min-width:0;width:100%;box-sizing:border-box;border:1px solid var(--ms-border);border-radius:13px;padding:13px 14px;background:var(--ms-card);color:var(--ms-ink);font:inherit;font-size:16px}
+.ms-grocery-add button{border:1px solid var(--ms-border);border-radius:13px;background:var(--ms-card);color:var(--ms-ink);font:650 14px 'DM Sans',sans-serif;padding:13px 17px;white-space:nowrap;cursor:pointer}
+.ms-grocery-groups{display:grid;gap:23px}
+.ms-grocery-section h3{display:flex;align-items:center;justify-content:space-between;font:700 17px 'Outfit',sans-serif;margin:0 0 5px;color:var(--ms-ink)}
+.ms-grocery-section h3 small{font:500 12px 'DM Sans',sans-serif;color:var(--ms-muted)}
+.ms-grocery-row{display:flex;align-items:center;gap:10px;min-height:49px;border-bottom:1px solid var(--ms-border)}
+.ms-grocery-row:last-child{border-bottom:0}
+.ms-grocery-row label{display:flex;align-items:center;gap:12px;flex:1;min-width:0;cursor:pointer;padding:12px 0}
+.ms-grocery-row label span{font:500 16px 'DM Sans',sans-serif;overflow-wrap:anywhere}
+.ms-grocery-row input{width:19px;height:19px;flex:none;accent-color:#34d399}
+.ms-grocery-row.is-done label span{color:var(--ms-muted);text-decoration:line-through}
+.ms-grocery-row button{border:0;background:transparent;color:var(--ms-muted);font:700 20px 'DM Sans',sans-serif;width:40px;height:40px;cursor:pointer}
+.ms-grocery-empty{font-size:14px;color:var(--ms-muted)}
+.ms-grocery-reset{justify-self:start;border:1px solid var(--ms-border);background:transparent;color:var(--ms-muted);padding:10px 14px;border-radius:10px;cursor:pointer;font:inherit;font-size:13px}
