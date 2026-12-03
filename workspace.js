@@ -70,11 +70,11 @@
         const items=tasks.filter(b=>groceryCategory(b)===id);if(!items.length)return '';
         return '<section class="ms-grocery-section"><h3>'+label+' <small>'+items.filter(b=>!b.checked).length+'</small></h3>'+items.map(b=>'<div class="ms-grocery-row '+(b.checked?'is-done':'')+'"><label><input type="checkbox" data-grocery-check="'+safe(b.id)+'" '+(b.checked?'checked':'')+'><span>'+safe(b.text)+'</span></label><button type="button" data-grocery-edit="'+safe(b.id)+'" aria-label="Edit '+safe(b.text)+'">⋯</button></div>').join('')+'</section>';
       }).join('')||'<p class="ms-grocery-empty">Add your first item. It will be sorted automatically.</p>';
-      if(enabled&&tasks.some(b=>b.checked))groceryGroups.insertAdjacentHTML('beforeend','<button type="button" class="ms-grocery-reset" data-grocery-reset>Uncheck all items</button>');
+      if(enabled&&tasks.some(b=>b.checked)){const n=tasks.filter(b=>b.checked).length;groceryGroups.insertAdjacentHTML('afterbegin','<div class="ms-grocery-actions"><button type="button" class="ms-grocery-reset" data-grocery-clear>Clear purchased ('+n+')</button></div>');}
     }
     groceryPanel.addEventListener('submit',e=>{
       e.preventDefault();if(!user||!checklistReady||listSwitching||!groceryMode(lists[listId]))return;
-      const input=e.target.elements.item,t=input.value.trim();if(!t||blocks.length>=500)return;
+      const input=groceryPanel.querySelector('input[name="item"]'),t=input.value.trim();if(!t)return;if(blocks.length>=500){alert('This list is full. Remove purchased items first.');return;}
       blocks.push(normalizeBlock({id:uniqueId(),type:'todo',text:t,checked:false},blocks.length));input.value='';scheduleSave(true);renderGrocery();input.focus();
     });
     groceryPanel.addEventListener('change',e=>{
@@ -82,7 +82,7 @@
     });
     groceryPanel.addEventListener('click',e=>{
       if(!checklistReady||listSwitching)return;
-      if(e.target.closest('[data-grocery-reset]')){for(const b of groceryTasks(blocks))b.checked=false;scheduleSave(true);renderGrocery();return;}
+      if(e.target.closest('[data-grocery-clear]')){const purchased=new Set(groceryTasks(blocks).filter(b=>b.checked&&!blocks.some(x=>x.parentId===b.id)).map(b=>b.id));if(!purchased.size){alert('Items with nested tasks can be removed in standard checklist mode.');return;}if(!confirm('Remove '+purchased.size+' purchased item'+(purchased.size===1?'':'s')+'? Unchecked items will stay on your list.'))return;blocks=blocks.filter(b=>!purchased.has(b.id));scheduleSave(true);renderGrocery();return;}
       const btn=e.target.closest('[data-grocery-edit]'),b=blocks.find(x=>x.id===btn?.dataset.groceryEdit);if(!b)return;
       groceryEdit.dataset.id=b.id;groceryEdit.dataset.list=listId;
       groceryEdit.innerHTML='<form class="ms-feature-card ms-goal-form"><h3 tabindex="-1" autofocus class="ms-editor-title">Edit item</h3><label>Item<input name="item" maxlength="200" required value="'+safe(b.text)+'"></label><label>Section<select name="category"><option value="">Automatic ('+grocerySections.find(x=>x[0]===groceryCategory({...b,groceryCategory:''}))[1]+')</option>'+grocerySections.map(([id,label])=>'<option value="'+id+'" '+(b.groceryCategory===id?'selected':'')+'>'+label+'</option>').join('')+'</select></label><div class="ms-goal-actions ms-editor-actions"><button type="button" class="ms-delete-action" data-grocery-remove>Delete</button><button type="button" data-grocery-cancel>Cancel</button><button type="submit" class="ms-primary">Save</button></div></form>';
@@ -97,7 +97,7 @@
     });
     groceryEdit.addEventListener('submit',e=>{
       e.preventDefault();if(groceryEdit.dataset.list!==listId||!checklistReady||listSwitching)return;
-      const b=blocks.find(x=>x.id===groceryEdit.dataset.id),t=e.target.elements.item.value.trim();if(!b||!t)return;
+      const b=blocks.find(x=>x.id===groceryEdit.dataset.id),t=e.target.querySelector('input[name="item"]').value.trim();if(!b||!t)return;
       if(b.text!==t){b.text=t;b.marks=[];}b.groceryCategory=e.target.elements.category.value;scheduleSave(true);groceryEdit.close();renderGrocery();
     });
 
